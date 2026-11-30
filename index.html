@@ -5,20 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Interpolation Explorer: Spline, IDW, Kriging</title>
 <style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { overflow-x: hidden; }
   body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f4f5f7; color: #222; }
   header { background: #003875; color: #fff; padding: 12px 20px; }
   header h1 { margin: 0; font-size: 1.3rem; }
   header p { margin: 4px 0 0; font-size: .9rem; opacity: .9; }
   main { display: flex; flex-wrap: wrap; gap: 20px; padding: 20px; }
-  #mapwrap { position: relative; }
-  canvas { background: #fff; border: 1px solid #bbb; cursor: crosshair; display: block; }
+  #mapwrap { position: relative; width: 600px; max-width: 100%; }
+  #map { background: #fff; border: 1px solid #bbb; cursor: crosshair; display: block; width: 100%; height: auto; aspect-ratio: 600 / 480; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #panel { flex: 1; min-width: 280px; max-width: 420px; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; }
   .methods button { font-size: 1rem; padding: 8px 14px; margin: 0 6px 6px 0; border: 1px solid #003875; background: #fff; color: #003875; border-radius: 6px; cursor: pointer; }
   .methods button.active { background: #003875; color: #fff; }
   .explain { background: #eef3fa; border-left: 4px solid #003875; padding: 8px 10px; margin: 10px 0; font-size: .95rem; }
   .param { margin: 10px 0; }
   .param label { display: block; font-weight: 600; font-size: .9rem; }
-  .param input[type=range] { width: 100%; }
+  .param input[type=range] { width: 100%; height: 32px; }
+  .param select { font-size: 1rem; padding: 8px; width: 100%; }
+  .param input[type=checkbox] { width: 22px; height: 22px; vertical-align: middle; margin-right: 6px; }
+  .param label + label { margin-top: 8px; }
   .hidden { display: none; }
   #legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: .85rem; }
   #legendbar { width: 200px; height: 14px; border: 1px solid #999; }
@@ -27,7 +32,18 @@
   #rangebox { margin: 8px 0; padding: 8px 10px; border-radius: 6px; font-size: .95rem; background: #f1f1f1; }
   #rangebox.over { background: #fde8e8; border-left: 4px solid #c0392b; }
   #rangebox.ok { background: #e8f6ec; border-left: 4px solid #2e8b57; }
-  .row button { padding: 6px 10px; cursor: pointer; }
+  .row button { padding: 10px 14px; font-size: 1rem; cursor: pointer; min-height: 44px; }
+  .methods button { min-height: 44px; }
+  @media (max-width: 700px) {
+    main { flex-direction: column; padding: 10px; gap: 12px; }
+    #mapwrap, #panel { width: 100%; max-width: 100%; }
+    #panel { min-width: 0; padding: 12px; }
+    header { padding: 10px 12px; }
+    header h1 { font-size: 1.15rem; }
+    .methods { display: flex; gap: 6px; }
+    .methods button { flex: 1; margin: 0; padding: 12px 4px; }
+    #legendbar { width: 150px; }
+  }
 </style>
 </head>
 <body>
@@ -39,7 +55,7 @@
   <div id="mapwrap">
     <canvas id="map" width="600" height="480"></canvas>
     <div id="legend"><span id="lmin"></span><canvas id="legendbar" width="200" height="14"></canvas><span id="lmax"></span></div>
-    <p class="help">Click an empty spot to add a point (uses the value below). Drag a point to move it. Right-click or Shift-click a point to delete it.</p>
+    <p class="help">Tap or click an empty spot to add a point (uses the value below). Drag a point to move it. Long-press, right-click, or Shift-click a point to delete it.</p>
   </div>
   <div id="panel">
     <div class="methods">
@@ -200,6 +216,7 @@ function contours(g){
   ctx.stroke();
 }
 function draw(){
+  const cw=C.getBoundingClientRect().width||W, K=Math.max(1,Math.min(2.2,W/cw));
   ctx.clearRect(0,0,W,H);
   if(pts.length===0){ ctx.fillStyle='#666'; ctx.font='16px sans-serif'; ctx.fillText('Click to add points',W/2-70,H/2); return; }
   const g = pts.length<2 ? new Float64Array(NX*NY).fill(pts[0].v) : method==='idw'?idwGrid():method==='spline'?splineGrid():krigeGrid();
@@ -222,15 +239,15 @@ function draw(){
   rb.innerHTML='Input points range: <b>'+f(dmin)+'</b> to <b>'+f(dmax)+'</b><br>Surface range: <b>'+f(gmin)+'</b> to <b>'+f(gmax)+'</b><br>'+
     ((over||under)?'<b>Overshoot!</b> The surface goes '+(over?'above the highest point by '+f(gmax-dmax):'')+(over&&under?' and ':'')+(under?'below the lowest point by '+f(dmin-gmin):'')+'.':'No overshoot: the surface stays within the input values.');
   for(const p of pts){
-    ctx.beginPath(); ctx.arc(p.x,p.y,6,0,2*Math.PI); ctx.fillStyle='rgb('+color(p.v)+')'; ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#fff'; ctx.stroke(); ctx.lineWidth=1; ctx.strokeStyle='#000'; ctx.stroke();
-    if($('labels').checked){ ctx.font='bold 12px sans-serif'; ctx.lineWidth=3; ctx.strokeStyle='#fff'; ctx.strokeText(p.v,p.x+8,p.y-6); ctx.fillStyle='#000'; ctx.fillText(p.v,p.x+8,p.y-6); }
+    ctx.beginPath(); ctx.arc(p.x,p.y,6*K,0,2*Math.PI); ctx.fillStyle='rgb('+color(p.v)+')'; ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#fff'; ctx.stroke(); ctx.lineWidth=1; ctx.strokeStyle='#000'; ctx.stroke();
+    if($('labels').checked){ ctx.font='bold '+Math.round(12*K)+'px sans-serif'; ctx.lineWidth=3*K; ctx.strokeStyle='#fff'; ctx.strokeText(p.v,p.x+8*K,p.y-6*K); ctx.fillStyle='#000'; ctx.fillText(p.v,p.x+8*K,p.y-6*K); }
   }
   if($('minmax').checked && pts.length>=2){
     const mark=(k,txt,up,col)=>{ const x=(k%NX+.5)*CELL, y=(Math.floor(k/NX)+.5)*CELL;
-      ctx.beginPath(); if(up){ctx.moveTo(x,y-9);ctx.lineTo(x-8,y+6);ctx.lineTo(x+8,y+6);} else {ctx.moveTo(x,y+9);ctx.lineTo(x-8,y-6);ctx.lineTo(x+8,y-6);} ctx.closePath();
+      ctx.beginPath(); if(up){ctx.moveTo(x,y-9*K);ctx.lineTo(x-8*K,y+6*K);ctx.lineTo(x+8*K,y+6*K);} else {ctx.moveTo(x,y+9*K);ctx.lineTo(x-8*K,y-6*K);ctx.lineTo(x+8*K,y-6*K);} ctx.closePath();
       ctx.fillStyle=col; ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#fff'; ctx.stroke();
-      ctx.font='bold 13px sans-serif'; const tw=ctx.measureText(txt).width; let tx=Math.min(W-tw-4,Math.max(4,x+11)), ty=Math.min(H-6,Math.max(16,y+5));
-      ctx.fillStyle='rgba(255,255,255,.9)'; ctx.fillRect(tx-3,ty-13,tw+6,17); ctx.fillStyle=col; ctx.fillText(txt,tx,ty); };
+      const fs=Math.round(13*K); ctx.font='bold '+fs+'px sans-serif'; const tw=ctx.measureText(txt).width; let tx=Math.min(W-tw-4,Math.max(4,x+11*K)), ty=Math.min(H-6,Math.max(fs+3,y+5*K));
+      ctx.fillStyle='rgba(255,255,255,.9)'; ctx.fillRect(tx-3,ty-fs,tw+6,fs+4); ctx.fillStyle=col; ctx.fillText(txt,tx,ty); };
     mark(imax,'Max '+f(gmax),true,over?'#c0392b':'#222');
     mark(imin,'Min '+f(gmin),false,under?'#c0392b':'#222');
   }
@@ -255,18 +272,29 @@ $('random').onclick=()=>{pts=[...Array(15)].map(()=>({x:30+Math.random()*(W-60),
 $('clear').onclick=()=>{pts=[]; redraw();};
 
 function pos(e){ const r=C.getBoundingClientRect(); return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height}; }
-function hit(p){ return pts.findIndex(q=>Math.hypot(q.x-p.x,q.y-p.y)<10); }
-let drag=-1;
+function hit(p, e){ const r=C.getBoundingClientRect(), scale=W/r.width, rad=(e.pointerType==='touch'?22:10)*scale;
+  let best=-1, bd=Infinity; pts.forEach((q,i)=>{ const d=Math.hypot(q.x-p.x,q.y-p.y); if(d<rad&&d<bd){bd=d;best=i;} }); return best; }
+let drag=-1, lpTimer=null, start=null, moved=false;
+function cancelLP(){ if(lpTimer){ clearTimeout(lpTimer); lpTimer=null; } }
 C.addEventListener('pointerdown',e=>{
-  const p=pos(e), k=hit(p);
+  e.preventDefault();
+  const p=pos(e), k=hit(p,e);
   if(k>=0 && (e.button===2 || e.shiftKey)){ pts.splice(k,1); redraw(); return; }
   if(e.button!==0) return;
-  if(k>=0){ drag=k; C.setPointerCapture(e.pointerId); }
-  else { pts.push({x:p.x,y:p.y,v:+$('newval').value}); redraw(); }
+  start=p; moved=false;
+  if(k>=0){
+    drag=k; C.setPointerCapture(e.pointerId);
+    lpTimer=setTimeout(()=>{ lpTimer=null; if(!moved && drag>=0){ pts.splice(drag,1); drag=-1; if(navigator.vibrate) navigator.vibrate(30); redraw(); } }, 550);
+  } else { pts.push({x:p.x,y:p.y,v:+$('newval').value}); redraw(); }
 });
-C.addEventListener('pointermove',e=>{ if(drag<0) return; const p=pos(e); pts[drag].x=Math.max(0,Math.min(W,p.x)); pts[drag].y=Math.max(0,Math.min(H,p.y)); redraw(); });
-C.addEventListener('pointerup',()=>{drag=-1;});
+C.addEventListener('pointermove',e=>{ if(drag<0) return; const p=pos(e);
+  const r=C.getBoundingClientRect(); if(Math.hypot(p.x-start.x,p.y-start.y)>8*W/r.width){ moved=true; cancelLP(); }
+  if(!moved) return;
+  pts[drag].x=Math.max(0,Math.min(W,p.x)); pts[drag].y=Math.max(0,Math.min(H,p.y)); redraw(); });
+C.addEventListener('pointerup',()=>{drag=-1; cancelLP();});
+C.addEventListener('pointercancel',()=>{drag=-1; cancelLP();});
 C.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('resize',redraw);
 legend(); redraw();
 </script>
 </body>
