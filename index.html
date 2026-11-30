@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interpolation Explorer: Spline, IDW, Kriging</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f4f5f7; color: #222; }
+  header { background: #003875; color: #fff; padding: 12px 20px; }
+  header h1 { margin: 0; font-size: 1.3rem; }
+  header p { margin: 4px 0 0; font-size: .9rem; opacity: .9; }
+  main { display: flex; flex-wrap: wrap; gap: 20px; padding: 20px; }
+  #mapwrap { position: relative; }
+  canvas { background: #fff; border: 1px solid #bbb; cursor: crosshair; display: block; }
+  #panel { flex: 1; min-width: 280px; max-width: 420px; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; }
+  .methods button { font-size: 1rem; padding: 8px 14px; margin: 0 6px 6px 0; border: 1px solid #003875; background: #fff; color: #003875; border-radius: 6px; cursor: pointer; }
+  .methods button.active { background: #003875; color: #fff; }
+  .explain { background: #eef3fa; border-left: 4px solid #003875; padding: 8px 10px; margin: 10px 0; font-size: .95rem; }
+  .param { margin: 10px 0; }
+  .param label { display: block; font-weight: 600; font-size: .9rem; }
+  .param input[type=range] { width: 100%; }
+  .hidden { display: none; }
+  #legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: .85rem; }
+  #legendbar { width: 200px; height: 14px; border: 1px solid #999; }
+  .help { font-size: .85rem; color: #555; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .row button { padding: 6px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Interpolation Explorer</h1>
+  <p>Same points, different methods. Watch how the surface changes with Spline, IDW, and Kriging.</p>
+</header>
+<main>
+  <div id="mapwrap">
+    <canvas id="map" width="600" height="480"></canvas>
+    <div id="legend"><span id="lmin"></span><canvas id="legendbar" width="200" height="14"></canvas><span id="lmax"></span></div>
+    <p class="help">Click an empty spot to add a point (uses the value below). Drag a point to move it. Right-click or Shift-click a point to delete it.</p>
+  </div>
+  <div id="panel">
+    <div class="methods">
+      <button data-m="spline">Spline</button>
+      <button data-m="idw" class="active">IDW</button>
+      <button data-m="kriging">Kriging</button>
+    </div>
+    <div class="explain" id="explain"></div>
+
+    <div class="param" data-for="idw">
+      <label>IDW power: <span id="powv"></span></label>
+      <input type="range" id="pow" min="0.5" max="6" step="0.5" value="2">
+      <div class="help">Higher power means nearby points dominate, giving "bullseyes" around points.</div>
+    </div>
+
+    <div class="param" data-for="spline">
+      <label>Spline smoothing: <span id="smv"></span></label>
+      <input type="range" id="sm" min="0" max="10" step="0.5" value="0">
+      <div class="help">0 passes exactly through every point. Higher values give a smoother surface that may miss points.</div>
+    </div>
+
+    <div class="param" data-for="kriging">
+      <label>Variogram model</label>
+      <select id="vmodel">
+        <option value="spherical">Spherical</option>
+        <option value="exponential">Exponential</option>
+        <option value="gaussian">Gaussian</option>
+      </select>
+    </div>
+    <div class="param" data-for="kriging">
+      <label>Range (distance where points stop being related): <span id="rangev"></span></label>
+      <input type="range" id="range" min="20" max="600" step="10" value="250">
+    </div>
+    <div class="param" data-for="kriging">
+      <label>Nugget (random noise, % of sill): <span id="nugv"></span></label>
+      <input type="range" id="nug" min="0" max="80" step="5" value="0">
+    </div>
+
+    <hr>
+    <div class="param">
+      <label>Value for new points: <span id="newv"></span></label>
+      <input type="range" id="newval" min="0" max="100" step="1" value="50">
+    </div>
+    <div class="param">
+      <label><input type="checkbox" id="contours" checked> Show contour lines</label>
+      <label><input type="checkbox" id="labels" checked> Show point values</label>
+    </div>
+    <div class="row">
+      <button id="reset">Reset sample points</button>
+      <button id="random">Random points</button>
+      <button id="clear">Clear all</button>
+    </div>
+    <p class="help">GPHY 284 Intro GIS, Montana State University. Color scale is fixed at 0 to 100 so you can compare methods fairly.</p>
+  </div>
+</main>
+<script>
+const C = document.getElementById('map'), ctx = C.getContext('2d');
+const W = C.width, H = C.height, CELL = 6, NX = Math.ceil(W/CELL), NY = Math.ceil(H/CELL);
+const VMIN = 0, VMAX = 100;
+const SAMPLE = [[80,90,20],[200,60,35],[330,110,55],[480,70,40],[540,200,25],[420,240,85],[260,220,70],[120,260,45],[60,400,15],[190,380,30],[320,350,60],[450,420,90],[560,360,50],[380,170,75],[150,160,40]];
+let pts = SAMPLE.map(p=>({x:p[0],y:p[1],v:p[2]}));
+let method = 'idw';
+const EXPLAIN = {
+  idw: '<b>IDW (Inverse Distance Weighted):</b> each spot is a weighted average of the points, where closer points count more.',
+  spline: '<b>Spline:</b> fits the smoothest possible bendy sheet (like flexible rubber) through the points.',
+  kriging: '<b>Kriging:</b> uses a variogram (how similarity drops off with distance) to pick the statistically best weights.'
+};
+const $ = id => document.getElementById(id);
+
+function solve(A, b) { // Gaussian elimination with partial pivoting
+  const n = b.length, M = A.map((r,i)=>[...r, b[i]]);
+  for (let c=0;c<n;c++){
+    let p=c; for(let r=c+1;r<n;r++) if(Math.abs(M[r][c])>Math.abs(M[p][c])) p=r;
+    [M[c],M[p]]=[M[p],M[c]];
+    if (Math.abs(M[c][c])<1e-12) M[c][c]=1e-12;
+    for(let r=c+1;r<n;r++){ const f=M[r][c]/M[c][c]; if(!f) continue; for(let k=c;k<=n;k++) M[r][k]-=f*M[c][k]; }
+  }
+  const x=new Array(n).fill(0);
+  for(let r=n-1;r>=0;r--){ let s=M[r][n]; for(let k=r+1;k<n;k++) s-=M[r][k]*x[k]; x[r]=s/M[r][r]; }
+  return x;
+}
+function invert(A){ const n=A.length; const cols=[]; for(let j=0;j<n;j++){ const e=new Array(n).fill(0); e[j]=1; cols.push(solve(A,e)); } return A.map((_,i)=>cols.map(c=>c[i])); }
+
+function idwGrid(){
+  const p = +$('pow').value, g = new Float64Array(NX*NY);
+  for(let j=0;j<NY;j++) for(let i=0;i<NX;i++){
+    const x=(i+.5)*CELL, y=(j+.5)*CELL; let sw=0, sv=0, exact=null;
+    for(const q of pts){ const d=Math.hypot(x-q.x,y-q.y); if(d<1e-6){exact=q.v;break;} const w=1/Math.pow(d,p); sw+=w; sv+=w*q.v; }
+    g[j*NX+i] = exact!==null?exact:sv/sw;
+  }
+  return g;
+}
+function splineGrid(){ // thin-plate spline with smoothing
+  const n=pts.length, S=1/100, lam=+$('sm').value;
+  const U=r=> r<1e-9?0:r*r*Math.log(r);
+  const N=n+3, A=[...Array(N)].map(()=>new Array(N).fill(0)), b=new Array(N).fill(0);
+  for(let i=0;i<n;i++){
+    for(let k=0;k<n;k++) A[i][k]=U(Math.hypot(pts[i].x-pts[k].x,pts[i].y-pts[k].y)*S);
+    A[i][i]+=lam;
+    A[i][n]=1; A[i][n+1]=pts[i].x*S; A[i][n+2]=pts[i].y*S;
+    A[n][i]=1; A[n+1][i]=pts[i].x*S; A[n+2][i]=pts[i].y*S;
+    b[i]=pts[i].v;
+  }
+  const c=solve(A,b), g=new Float64Array(NX*NY);
+  for(let j=0;j<NY;j++) for(let i=0;i<NX;i++){
+    const x=(i+.5)*CELL, y=(j+.5)*CELL; let s=c[n]+c[n+1]*x*S+c[n+2]*y*S;
+    for(let k=0;k<n;k++) s+=c[k]*U(Math.hypot(x-pts[k].x,y-pts[k].y)*S);
+    g[j*NX+i]=s;
+  }
+  return g;
+}
+function variogram(h, model, a, sill, nug){
+  if(h<1e-9) return 0;
+  const ps = sill-nug; let s;
+  if(model==='spherical') s = h>=a?1:(1.5*h/a-0.5*Math.pow(h/a,3));
+  else if(model==='exponential') s = 1-Math.exp(-3*h/a);
+  else s = 1-Math.exp(-3*(h*h)/(a*a));
+  return nug + ps*s;
+}
+function krigeGrid(){ // ordinary kriging
+  const n=pts.length, model=$('vmodel').value, a=+$('range').value;
+  const mean=pts.reduce((s,p)=>s+p.v,0)/n;
+  let sill=pts.reduce((s,p)=>s+(p.v-mean)**2,0)/n; if(sill<1e-6) sill=1;
+  const nug=sill*(+$('nug').value)/100;
+  const A=[...Array(n+1)].map(()=>new Array(n+1).fill(0));
+  for(let i=0;i<n;i++){ for(let k=0;k<n;k++) A[i][k]=variogram(Math.hypot(pts[i].x-pts[k].x,pts[i].y-pts[k].y),model,a,sill,nug); A[i][n]=1; A[n][i]=1; }
+  for(let i=0;i<n;i++) A[i][i]-=1e-9*sill;
+  const Ai=invert(A), g=new Float64Array(NX*NY), b=new Array(n+1);
+  for(let j=0;j<NY;j++) for(let i=0;i<NX;i++){
+    const x=(i+.5)*CELL, y=(j+.5)*CELL;
+    for(let k=0;k<n;k++) b[k]=variogram(Math.hypot(x-pts[k].x,y-pts[k].y),model,a,sill,nug); b[n]=1;
+    let s=0; for(let k=0;k<n;k++){ let w=0; for(let m=0;m<=n;m++) w+=Ai[k][m]*b[m]; s+=w*pts[k].v; }
+    g[j*NX+i]=s;
+  }
+  return g;
+}
+
+const STOPS=[[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+function color(v){
+  let t=(v-VMIN)/(VMAX-VMIN); t=Math.max(0,Math.min(1,t));
+  const s=t*(STOPS.length-1), i=Math.min(STOPS.length-2,Math.floor(s)), f=s-i;
+  return STOPS[i].map((c,k)=>Math.round(c+(STOPS[i+1][k]-c)*f));
+}
+function contours(g){
+  ctx.strokeStyle='rgba(0,0,0,.45)'; ctx.lineWidth=1; ctx.beginPath();
+  for(let lev=10;lev<VMAX;lev+=10){
+    for(let j=0;j<NY-1;j++) for(let i=0;i<NX-1;i++){
+      const v=[g[j*NX+i],g[j*NX+i+1],g[(j+1)*NX+i+1],g[(j+1)*NX+i]];
+      const c=[[0,0],[1,0],[1,1],[0,1]], e=[];
+      for(let k=0;k<4;k++){ const a=v[k], b=v[(k+1)%4]; if((a<lev)!==(b<lev)){ const t=(lev-a)/(b-a); const p=c[k], q=c[(k+1)%4]; e.push([(i+.5+p[0]+(q[0]-p[0])*t)*CELL,(j+.5+p[1]+(q[1]-p[1])*t)*CELL]); } }
+      if(e.length>=2){ ctx.moveTo(...e[0]); ctx.lineTo(...e[1]); }
+      if(e.length===4){ ctx.moveTo(...e[2]); ctx.lineTo(...e[3]); }
+    }
+  }
+  ctx.stroke();
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  if(pts.length===0){ ctx.fillStyle='#666'; ctx.font='16px sans-serif'; ctx.fillText('Click to add points',W/2-70,H/2); return; }
+  const g = pts.length<2 ? new Float64Array(NX*NY).fill(pts[0].v) : method==='idw'?idwGrid():method==='spline'?splineGrid():krigeGrid();
+  const img=ctx.createImageData(W,H);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){ const c=color(g[Math.floor(y/CELL)*NX+Math.floor(x/CELL)]); const o=(y*W+x)*4; img.data[o]=c[0]; img.data[o+1]=c[1]; img.data[o+2]=c[2]; img.data[o+3]=255; }
+  ctx.putImageData(img,0,0);
+  if($('contours').checked && pts.length>=2) contours(g);
+  for(const p of pts){
+    ctx.beginPath(); ctx.arc(p.x,p.y,6,0,2*Math.PI); ctx.fillStyle='rgb('+color(p.v)+')'; ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#fff'; ctx.stroke(); ctx.lineWidth=1; ctx.strokeStyle='#000'; ctx.stroke();
+    if($('labels').checked){ ctx.font='bold 12px sans-serif'; ctx.lineWidth=3; ctx.strokeStyle='#fff'; ctx.strokeText(p.v,p.x+8,p.y-6); ctx.fillStyle='#000'; ctx.fillText(p.v,p.x+8,p.y-6); }
+  }
+}
+function legend(){
+  const L=$('legendbar').getContext('2d'); for(let x=0;x<200;x++){ L.fillStyle='rgb('+color(VMIN+(VMAX-VMIN)*x/199)+')'; L.fillRect(x,0,1,14); }
+  $('lmin').textContent=VMIN; $('lmax').textContent=VMAX;
+}
+function ui(){
+  document.querySelectorAll('.methods button').forEach(b=>b.classList.toggle('active',b.dataset.m===method));
+  document.querySelectorAll('[data-for]').forEach(d=>d.classList.toggle('hidden',d.dataset.for!==method));
+  $('explain').innerHTML=EXPLAIN[method];
+  $('powv').textContent=$('pow').value; $('smv').textContent=$('sm').value; $('rangev').textContent=$('range').value;
+  $('nugv').textContent=$('nug').value+'%'; $('newv').textContent=$('newval').value;
+}
+let pending=false; function redraw(){ ui(); if(pending) return; pending=true; requestAnimationFrame(()=>{pending=false; draw();}); }
+
+document.querySelectorAll('.methods button').forEach(b=>b.onclick=()=>{method=b.dataset.m; redraw();});
+['pow','sm','vmodel','range','nug','newval','contours','labels'].forEach(id=>$(id).addEventListener('input',redraw));
+$('reset').onclick=()=>{pts=SAMPLE.map(p=>({x:p[0],y:p[1],v:p[2]})); redraw();};
+$('random').onclick=()=>{pts=[...Array(15)].map(()=>({x:30+Math.random()*(W-60),y:30+Math.random()*(H-60),v:Math.round(Math.random()*100)})); redraw();};
+$('clear').onclick=()=>{pts=[]; redraw();};
+
+function pos(e){ const r=C.getBoundingClientRect(); return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height}; }
+function hit(p){ return pts.findIndex(q=>Math.hypot(q.x-p.x,q.y-p.y)<10); }
+let drag=-1;
+C.addEventListener('pointerdown',e=>{
+  const p=pos(e), k=hit(p);
+  if(k>=0 && (e.button===2 || e.shiftKey)){ pts.splice(k,1); redraw(); return; }
+  if(e.button!==0) return;
+  if(k>=0){ drag=k; C.setPointerCapture(e.pointerId); }
+  else { pts.push({x:p.x,y:p.y,v:+$('newval').value}); redraw(); }
+});
+C.addEventListener('pointermove',e=>{ if(drag<0) return; const p=pos(e); pts[drag].x=Math.max(0,Math.min(W,p.x)); pts[drag].y=Math.max(0,Math.min(H,p.y)); redraw(); });
+C.addEventListener('pointerup',()=>{drag=-1;});
+C.addEventListener('contextmenu',e=>e.preventDefault());
+legend(); redraw();
+</script>
+</body>
+</html>
